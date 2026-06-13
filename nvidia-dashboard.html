@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>NVIDIA AI Studio</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0a0a0f; color: #e8e8f0; font-family: 'Segoe UI', sans-serif; min-height: 100vh; }
+  ::-webkit-scrollbar { width: 6px; } 
+  ::-webkit-scrollbar-track { background: #111; }
+  ::-webkit-scrollbar-thumb { background: #76b900; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+
+const NVIDIA_BASE = "https://integrate.api.nvidia.com/v1";
+
+const TEXT_MODELS = [
+  { id: "meta/llama-3.1-405b-instruct", label: "Llama 3.1 405B (Best)" },
+  { id: "mistralai/mistral-large-2-instruct", label: "Mistral Large" },
+  { id: "nvidia/nemotron-4-340b-instruct", label: "Nemotron 340B" },
+  { id: "microsoft/phi-3-mini-128k-instruct", label: "Phi-3 Mini (Fast)" },
+];
+
+const IMAGE_MODELS = [
+  { id: "stabilityai/stable-diffusion-xl-base-1.0", label: "SDXL Base" },
+  { id: "stabilityai/sdxl-turbo", label: "SDXL Turbo (Fast)" },
+];
+
+const LANGS = ["Python","JavaScript","TypeScript","React","SQL","Bash","C++","Java"];
+
+function App() {
+  const [apiKey, setApiKey] = React.useState("");
+  const [apiKeySet, setApiKeySet] = React.useState(false);
+  const [tab, setTab] = React.useState("text");
+
+  const [textModel, setTextModel] = React.useState(TEXT_MODELS[0].id);
+  const [textPrompt, setTextPrompt] = React.useState("");
+  const [textResult, setTextResult] = React.useState("");
+  const [textLoading, setTextLoading] = React.useState(false);
+
+  const [imageModel, setImageModel] = React.useState(IMAGE_MODELS[0].id);
+  const [imagePrompt, setImagePrompt] = React.useState("");
+  const [imageResult, setImageResult] = React.useState(null);
+  const [imageLoading, setImageLoading] = React.useState(false);
+
+  const [codeLang, setCodeLang] = React.useState("Python");
+  const [codePrompt, setCodePrompt] = React.useState("");
+  const [codeResult, setCodeResult] = React.useState("");
+  const [codeLoading, setCodeLoading] = React.useState(false);
+
+  const [visionImg, setVisionImg] = React.useState(null);
+  const [visionB64, setVisionB64] = React.useState(null);
+  const [visionQ, setVisionQ] = React.useState("Describe this image in detail.");
+  const [visionResult, setVisionResult] = React.useState("");
+  const [visionLoading, setVisionLoading] = React.useState(false);
+
+  const fileRef = React.useRef();
+
+  const hdrs = { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` };
+
+  const generateText = async () => {
+    if (!textPrompt.trim()) return;
+    setTextLoading(true); setTextResult("");
+    try {
+      const r = await fetch(`${NVIDIA_BASE}/chat/completions`, {
+        method: "POST", headers: hdrs,
+        body: JSON.stringify({ model: textModel, messages: [{ role: "user", content: textPrompt }], max_tokens: 1024, temperature: 0.7 })
+      });
+      const d = await r.json();
+      setTextResult(d.choices?.[0]?.message?.content || JSON.stringify(d, null, 2));
+    } catch(e) { setTextResult("Error: " + e.message); }
+    setTextLoading(false);
+  };
+
+  const generateImage = async () => {
+    if (!imagePrompt.trim()) return;
+    setImageLoading(true); setImageResult(null);
+    try {
+      const r = await fetch(`${NVIDIA_BASE}/images/generations`, {
+        method: "POST", headers: hdrs,
+        body: JSON.stringify({ model: imageModel, prompt: imagePrompt, n: 1, size: "1024x1024", response_format: "b64_json" })
+      });
+      const d = await r.json();
+      const b64 = d.data?.[0]?.b64_json;
+      setImageResult(b64 ? `data:image/png;base64,${b64}` : "error:" + JSON.stringify(d));
+    } catch(e) { setImageResult("error:" + e.message); }
+    setImageLoading(false);
+  };
+
+  const generateCode = async () => {
+    if (!codePrompt.trim()) return;
+    setCodeLoading(true); setCodeResult("");
+    try {
+      const r = await fetch(`${NVIDIA_BASE}/chat/completions`, {
+        method: "POST", headers: hdrs,
+        body: JSON.stringify({
+          model: "meta/llama-3.1-405b-instruct",
+          messages: [
+            { role: "system", content: `You are an expert ${codeLang} developer. Write only clean, well-commented code. No explanations outside comments.` },
+            { role: "user", content: codePrompt }
+          ],
+          max_tokens: 1500, temperature: 0.2
+        })
+      });
+      const d = await r.json();
+      setCodeResult(d.choices?.[0]?.message?.content || JSON.stringify(d, null, 2));
+    } catch(e) { setCodeResult("Error: " + e.message); }
+    setCodeLoading(false);
+  };
+
+  const handleFile = (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => { setVisionImg(ev.target.result); setVisionB64(ev.target.result.split(",")[1]); };
+    reader.readAsDataURL(f);
+  };
+
+  const analyzeVision = async () => {
+    if (!visionB64) return;
+    setVisionLoading(true); setVisionResult("");
+    try {
+      const r = await fetch(`${NVIDIA_BASE}/chat/completions`, {
+        method: "POST", headers: hdrs,
+        body: JSON.stringify({
+          model: "microsoft/phi-3-vision-128k-instruct",
+          messages: [{ role: "user", content: [
+            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${visionB64}` } },
+            { type: "text", text: visionQ }
+          ]}],
+          max_tokens: 1024
+        })
+      });
+      const d = await r.json();
+      setVisionResult(d.choices?.[0]?.message?.content || JSON.stringify(d, null, 2));
+    } catch(e) { setVisionResult("Error: " + e.message); }
+    setVisionLoading(false);
+  };
+
+  const s = {
+    header: { background:"#111118", borderBottom:"1px solid #1e1e2e", padding:"16px 28px", display:"flex", alignItems:"center", justifyContent:"space-between", flexWrap:"wrap", gap:12 },
+    logoWrap: { display:"flex", alignItems:"center", gap:10 },
+    logoBox: { width:38, height:38, background:"linear-gradient(135deg,#76b900,#a8e63d)", borderRadius:8, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:900, fontSize:20, color:"#000" },
+    logoTitle: { fontSize:17, fontWeight:700, color:"#fff" },
+    logoSub: { fontSize:10, color:"#76b900", letterSpacing:"2px", textTransform:"uppercase" },
+    apiWrap: { display:"flex", alignItems:"center", gap:8, flexWrap:"wrap" },
+    apiInput: { background:"#16161f", border:"1px solid #2a2a3e", borderRadius:8, padding:"8px 12px", color:"#e8e8f0", fontSize:13, width:260, outline:"none", fontFamily:"monospace" },
+    setBtn: { background: apiKeySet ? "#0f2200" : "linear-gradient(135deg,#76b900,#5a8c00)", border:"none", borderRadius:8, padding:"8px 16px", color: apiKeySet ? "#76b900" : "#000", fontWeight:700, fontSize:13, cursor:"pointer" },
+    main: { maxWidth:860, margin:"0 auto", padding:"28px 20px" },
+    tabs: { display:"flex", gap:4, background:"#111118", borderRadius:12, padding:4, marginBottom:24, border:"1px solid #1e1e2e" },
+    tab: (a) => ({ flex:1, padding:"10px 4px", borderRadius:9, border:"none", background: a ? "linear-gradient(135deg,#76b900,#5a8c00)" : "transparent", color: a ? "#000" : "#888", fontWeight: a ? 700 : 500, fontSize:13, cursor:"pointer" }),
+    card: { background:"#111118", border:"1px solid #1e1e2e", borderRadius:16, padding:24 },
+    lbl: { fontSize:11, fontWeight:700, color:"#76b900", letterSpacing:"1.5px", textTransform:"uppercase", marginBottom:6, display:"block" },
+    sel: { width:"100%", background:"#16161f", border:"1px solid #2a2a3e", borderRadius:8, padding:"10px 12px", color:"#e8e8f0", fontSize:14, marginBottom:16, outline:"none" },
+    ta: { width:"100%", background:"#16161f", border:"1px solid #2a2a3e", borderRadius:8, padding:"11px 13px", color:"#e8e8f0", fontSize:14, resize:"vertical", outline:"none", fontFamily:"inherit", minHeight:90 },
+    btn: (l) => ({ background: l ? "#1e1e2e" : "linear-gradient(135deg,#76b900,#5a8c00)", border:"none", borderRadius:10, padding:"11px 26px", color: l ? "#555" : "#000", fontWeight:700, fontSize:14, cursor: l ? "not-allowed" : "pointer", marginTop:12 }),
+    res: { marginTop:18, background:"#0d0d15", border:"1px solid #1e1e2e", borderRadius:10, padding:15, fontSize:14, lineHeight:1.75, color:"#c8c8d8", whiteSpace:"pre-wrap", maxHeight:380, overflowY:"auto" },
+    codeRes: { marginTop:18, background:"#0a0f00", border:"1px solid #1e3300", borderRadius:10, padding:15, fontSize:13, lineHeight:1.65, color:"#a8e63d", whiteSpace:"pre-wrap", fontFamily:"monospace", maxHeight:420, overflowY:"auto" },
+    langBtns: { display:"flex", gap:6, marginBottom:16, flexWrap:"wrap" },
+    langBtn: (a) => ({ padding:"5px 12px", borderRadius:6, border:`1px solid ${a?"#76b900":"#2a2a3e"}`, background: a?"#0f2200":"transparent", color: a?"#76b900":"#666", fontSize:12, fontWeight:600, cursor:"pointer" }),
+    uploadBox: { border:"2px dashed #2a2a3e", borderRadius:10, padding:28, textAlign:"center", cursor:"pointer", marginBottom:14, transition:"all 0.2s" },
+    dot: (s) => ({ width:8, height:8, borderRadius:"50%", background: s?"#76b900":"#333", display:"inline-block", marginRight:6 }),
+    footer: { textAlign:"center", marginTop:18, fontSize:11, color:"#2a2a3e" },
+    empty: { textAlign:"center", padding:"60px 20px", color:"#444" },
+  };
+
+  const renderContent = () => {
+    if (!apiKeySet) return (
+      <div style={s.empty}>
+        <div style={{fontSize:48,marginBottom:14}}>🔑</div>
+        <div style={{fontSize:16,color:"#666",marginBottom:8}}>API Key Set Nahi Hai</div>
+        <div style={{fontSize:13}}>Upar NVIDIA API key paste karo aur Set dabao</div>
+      </div>
+    );
+
+    if (tab === "text") return (
+      <div>
+        <label style={s.lbl}>Model Chunno</label>
+        <select style={s.sel} value={textModel} onChange={e=>setTextModel(e.target.value)}>
+          {TEXT_MODELS.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
+        </select>
+        <label style={s.lbl}>Apna Sawaal Ya Prompt</label>
+        <textarea style={{...s.ta, minHeight:110}} placeholder="Koi bhi sawaal poocho..." value={textPrompt} onChange={e=>setTextPrompt(e.target.value)} />
+        <button style={s.btn(textLoading)} onClick={generateText} disabled={textLoading}>
+          {textLoading ? "⏳ Generate Ho Raha Hai..." : "⚡ Generate Karo"}
+        </button>
+        {textResult && <div style={s.res}>{textResult}</div>}
+      </div>
+    );
+
+    if (tab === "image") return (
+      <div>
+        <label style={s.lbl}>Image Model</label>
+        <select style={s.sel} value={imageModel} onChange={e=>setImageModel(e.target.value)}>
+          {IMAGE_MODELS.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
+        </select>
+        <label style={s.lbl}>Image Ka Description</label>
+        <textarea style={s.ta} placeholder="e.g. A futuristic city at night, ultra realistic 4K..." value={imagePrompt} onChange={e=>setImagePrompt(e.target.value)} />
+        <button style={s.btn(imageLoading)} onClick={generateImage} disabled={imageLoading}>
+          {imageLoading ? "⏳ Image Ban Rahi Hai..." : "🎨 Image Banao"}
+        </button>
+        {imageResult && (
+          imageResult.startsWith("error:") ? <div style={s.res}>{imageResult}</div> :
+          <div style={{marginTop:18}}>
+            <img src={imageResult} alt="Generated" style={{width:"100%",borderRadius:12,border:"1px solid #2a2a3e"}}/>
+            <a href={imageResult} download="nvidia_image.png" style={{display:"inline-block",marginTop:10,color:"#76b900",fontSize:13,textDecoration:"none"}}>⬇️ Download Karo</a>
+          </div>
+        )}
+      </div>
+    );
+
+    if (tab === "code") return (
+      <div>
+        <label style={s.lbl}>Language</label>
+        <div style={s.langBtns}>
+          {LANGS.map(l=><button key={l} style={s.langBtn(codeLang===l)} onClick={()=>setCodeLang(l)}>{l}</button>)}
+        </div>
+        <label style={s.lbl}>Kya Banana Hai?</label>
+        <textarea style={s.ta} placeholder={`${codeLang} mein kya code chahiye? Detail se batao...`} value={codePrompt} onChange={e=>setCodePrompt(e.target.value)} />
+        <button style={s.btn(codeLoading)} onClick={generateCode} disabled={codeLoading}>
+          {codeLoading ? "⏳ Code Ban Raha Hai..." : "💻 Code Banao"}
+        </button>
+        {codeResult && <div style={s.codeRes}>{codeResult}</div>}
+      </div>
+    );
+
+    if (tab === "vision") return (
+      <div>
+        <label style={s.lbl}>Image Upload Karo</label>
+        <div style={s.uploadBox} onClick={()=>fileRef.current.click()}>
+          {visionImg
+            ? <img src={visionImg} alt="up" style={{maxHeight:180,borderRadius:8}}/>
+            : <><div style={{fontSize:36,marginBottom:8}}>📷</div><div style={{color:"#555",fontSize:13}}>Click karo ya image drag karo yahan</div></>
+          }
+        </div>
+        <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}} onChange={handleFile}/>
+        <label style={s.lbl}>Kya Poochna Hai Image Se?</label>
+        <textarea style={s.ta} value={visionQ} onChange={e=>setVisionQ(e.target.value)} />
+        <button style={s.btn(visionLoading || !visionB64)} onClick={analyzeVision} disabled={visionLoading || !visionB64}>
+          {visionLoading ? "⏳ Analyze Ho Raha Hai..." : "👁️ Image Analyze Karo"}
+        </button>
+        {visionResult && <div style={s.res}>{visionResult}</div>}
+      </div>
+    );
+  };
+
+  return (
+    <div>
+      <div style={s.header}>
+        <div style={s.logoWrap}>
+          <div style={s.logoBox}>N</div>
+          <div>
+            <div style={s.logoTitle}>NVIDIA AI Studio</div>
+            <div style={s.logoSub}>Powered by NIM API</div>
+          </div>
+        </div>
+        <div style={s.apiWrap}>
+          <span style={s.dot(apiKeySet)}/>
+          <input style={s.apiInput} type="password" placeholder="nvapi-xxxxxxxxxxxx" value={apiKey} onChange={e=>{setApiKey(e.target.value);setApiKeySet(false);}}/>
+          <button style={s.setBtn} onClick={()=>{if(apiKey.trim())setApiKeySet(true);}}>
+            {apiKeySet ? "✅ Connected" : "Set Karo"}
+          </button>
+        </div>
+      </div>
+
+      <div style={s.main}>
+        <div style={s.tabs}>
+          {[["text","💬 Text AI"],["image","🎨 Image Gen"],["code","💻 Code"],["vision","👁️ Vision"]].map(([id,label])=>(
+            <button key={id} style={s.tab(tab===id)} onClick={()=>setTab(id)}>{label}</button>
+          ))}
+        </div>
+        <div style={s.card}>{renderContent()}</div>
+        <div style={s.footer}>API key sirf tumhare browser mein rehti hai — koi server pe nahi jaati</div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
